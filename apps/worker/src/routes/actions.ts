@@ -13,6 +13,7 @@ import { audit, ensureWorkspace } from './auth';
 const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true';
 const ACTIONS_TAB = 'Actions';
+const OUTBOX_TAB = 'Outbox';
 const HEADER = [
   'action_id',
   'created_at',
@@ -129,6 +130,47 @@ async function saveToOutbox(g: { token: string; outbox: string }, o: Output, f: 
   return ((await res.json()) as { webViewLink?: string }).webViewLink ?? null;
 }
 
+/**
+ * Saves a generated file as a row on the Workspace Sheet's Outbox tab and returns a link to that tab. Google gives
+ * service accounts no Drive storage, so on a personal (free) Google account they cannot create files in the Outbox
+ * folder; the Sheet belongs to the person, so writing to it always works.
+ */
+async function saveToSheetOutbox(
+  g: { token: string; sheet: string },
+  a: { id: string; title: string },
+  o: Output,
+  f: typeof fetch,
+) {
+  const auth = { authorization: `Bearer ${g.token}`, 'content-type': 'application/json' };
+  const meta = await f(`${SHEETS}/${g.sheet}?fields=sheets.properties(sheetId,title)`, { headers: auth });
+  if (!meta.ok) return null;
+  const tabs = ((await meta.json()) as { sheets?: { properties: { sheetId: number; title: string } }[] }).sheets ?? [];
+  let gid = tabs.find((s) => s.properties.title === OUTBOX_TAB)?.properties.sheetId;
+  if (gid === undefined) {
+    const add = await f(`${SHEETS}/${g.sheet}:batchUpdate`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ requests: [{ addSheet: { properties: { title: OUTBOX_TAB } } }] }),
+    });
+    if (!add.ok) return null;
+    gid = ((await add.json()) as { replies?: { addSheet?: { properties?: { sheetId?: number } } }[] }).replies?.[0]
+      ?.addSheet?.properties?.sheetId;
+    await f(`${SHEETS}/${g.sheet}/values/${OUTBOX_TAB}!A1:append?valueInputOption=RAW`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ values: [['saved_at', 'action_id', 'action', 'file', 'content']] }),
+    });
+  }
+  // A cell holds at most 50,000 characters.
+  const row = [new Date().toISOString(), a.id, a.title, o.filename ?? o.label, (o.content ?? '').slice(0, 45_000)];
+  const res = await f(`${SHEETS}/${g.sheet}/values/${OUTBOX_TAB}!A1:append?valueInputOption=RAW`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ values: [row] }),
+  });
+  return res.ok ? `https://docs.google.com/spreadsheets/d/${g.sheet}/edit#gid=${gid ?? 0}` : null;
+}
+
 export function actionRoutes(app: Hono<AppEnv>, fetcher: () => typeof fetch = () => fetch) {
   app.get('/api/actions', requireRole('view'), async (c) => {
     const rows = await c.env.DB.prepare(
@@ -154,7 +196,8 @@ export function actionRoutes(app: Hono<AppEnv>, fetcher: () => typeof fetch = ()
     // Files are saved to the Outbox once, when the action produces them.
     const g = DONE.has(a.status) ? await google(c.env, f) : null;
     const added: Output[] = [];
-    if (g?.outbox)
+    let changed = false;
+    if (g && (g.outbox || g.sheet))
       for (const o of a.outputs ?? [])
         if (o.kind === 'download' && !o.saved) {
           if (DRAFTS.has(a.type) && o.mime === 'text/markdown' && o.content) {
@@ -166,9 +209,20 @@ export function actionRoutes(app: Hono<AppEnv>, fetcher: () => typeof fetch = ()
                 `\n\n## Summary\n\n${summary}\n\n_Drafted by AI from the facts below; every number comes from Drishti's data._\n`,
               );
           }
-          const url = await saveToOutbox({ token: g.token, outbox: g.outbox }, o, f);
+          // Drive Outbox first (works when the folder is on a shared drive); else the Sheet's Outbox tab.
+          const drive = g.outbox ? await saveToOutbox({ token: g.token, outbox: g.outbox }, o, f) : null;
+          const sheet = drive || !g.sheet ? null : await saveToSheetOutbox({ token: g.token, sheet: g.sheet }, a, o, f);
           o.saved = true;
-          if (url) added.push({ kind: 'link', label: `Open ${o.filename ?? o.label} in Drive`, url, saved: true });
+          changed = true;
+          if (drive)
+            added.push({ kind: 'link', label: `Open ${o.filename ?? o.label} in Drive`, url: drive, saved: true });
+          else if (sheet)
+            added.push({
+              kind: 'link',
+              label: `Open ${o.filename ?? o.label} in your Sheet (Outbox tab)`,
+              url: sheet,
+              saved: true,
+            });
         }
     if (added.length) a.outputs = [...(a.outputs ?? []), ...added];
 
@@ -213,6 +267,7 @@ export function actionRoutes(app: Hono<AppEnv>, fetcher: () => typeof fetch = ()
           body: JSON.stringify({ text: `Drishti · ${a.title} — ${a.status.replace(/_/g, ' ')} (${user.email})` }),
         }).catch(() => undefined);
     }
-    return c.json({ ok: true, outputs: added.length ? a.outputs : undefined, mirrored });
+    // Send the outputs back when they changed: new links, the AI summary, the saved flags.
+    return c.json({ ok: true, outputs: changed ? a.outputs : undefined, mirrored });
   });
 }
