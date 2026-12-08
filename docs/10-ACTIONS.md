@@ -150,7 +150,7 @@ For the pitch build (10 to 20 users, docs/05 §15), the browser runs each action
 
 - keeps the action in D1 so the whole team sees it;
 - writes its row on the Actions tab of the Workspace Sheet when its status changes;
-- saves each generated file to the Drive Outbox once and returns an "Open in Drive" link;
+- saves each generated file once: to the Drive Outbox when the folder is on a shared drive, otherwise as a row on the Workspace Sheet's **Outbox** tab (Google gives service accounts no Drive storage, so on a free personal account they cannot create files in a My Drive folder), and returns a link to it;
 - posts to Slack when `SLACK_WEBHOOK_URL` is set.
 
 Shopify execute with undo follows when a development store is connected. Until then, Shopify actions produce their files like prepare actions.

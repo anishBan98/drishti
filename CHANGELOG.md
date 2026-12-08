@@ -4,6 +4,10 @@ All notable changes to Drishti. Milestones follow `docs/14-SETUP-RUNBOOK.md` §8
 
 ## [Unreleased]
 
+### v1.0.2 · Action files on a free Google account (2026-12-08)
+
+- Found in the live test: Google gives service accounts no Drive storage, so on a personal Google account they cannot create files in the Outbox folder. Each action file is now saved as a row on the Workspace Sheet's **Outbox** tab (created on first use) with a link on the action; the Drive Outbox is still used when the folder is on a shared drive. The AI summary is sent back to the browser too. Docs 10 §8 updated.
+
 ### v1.0.1 · Sign-in and setup fixes (2026-10-21)
 
 - Sign in with Google uses redirect mode (`POST /api/auth/google/redirect`): the page goes to Google and back, so it works in embedded browsers and on phones where the popup cannot report back.
